@@ -1,6 +1,6 @@
 /* Family Room service worker — network-first so the room page never goes stale;
    cache is only a fallback for the app shell when offline. */
-const CACHE = 'family-room-v1';
+const CACHE = 'family-room-v2';
 const SHELL = ['./', './index.html', './app.js', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (e) => {
