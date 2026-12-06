@@ -24,6 +24,9 @@
     soundBtn: document.getElementById("sound-btn"),
     status: document.getElementById("status"),
     error: document.getElementById("error"),
+    knockEnableBtn: document.getElementById("knock-enable-btn"),
+    knockBtn: document.getElementById("knock-btn"),
+    knockState: document.getElementById("knock-state"),
   };
 
   var room = null;
@@ -259,6 +262,9 @@
         );
         els.joinBtn.disabled = false;
         els.joinBtn.textContent = "Join the Family Room";
+        // Doorbell: let the family's phones know someone came in
+        // (fire-and-forget, throttled inside sendKnock).
+        sendKnock(true);
       })
       .catch(function (err) {
         if (room) {
@@ -298,6 +304,218 @@
     els.camBtn.classList.toggle("off", !lp.isCameraEnabled);
     refreshTileState(lp);
   }
+
+  // ------------------------------------------------------------------
+  // Doorbell (Step 3): Web Push knocks.
+  //
+  // "Enable knocks on this phone" asks for the notification permission,
+  // creates this phone's push subscription, and stores it (with the
+  // typed name) via the subscribe endpoint. From then on, the knock
+  // endpoint can ring this phone even with the app closed: joining the
+  // room knocks automatically, and "Knock for family" knocks manually.
+  // ------------------------------------------------------------------
+  var KNOCK_THROTTLE_MS = 10 * 60 * 1000; // auto-knocks: at most one per 10 min
+  var lastKnockKey = "family-room-last-knock";
+
+  function urlBase64ToUint8Array(base64String) {
+    var padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    var base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+    var raw = window.atob(base64);
+    var out = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+
+  function pushSupported() {
+    return (
+      "serviceWorker" in navigator &&
+      "PushManager" in window &&
+      "Notification" in window
+    );
+  }
+
+  function setKnockState(text) {
+    els.knockState.textContent = text;
+  }
+
+  function refreshKnockUI() {
+    if (!pushSupported()) {
+      els.knockEnableBtn.disabled = true;
+      els.knockEnableBtn.textContent = "Knocks aren't available in this browser";
+      setKnockState("Open this page in Chrome to turn knocks on.");
+      return;
+    }
+    if (Notification.permission === "denied") {
+      setKnockState(
+        "Notifications are blocked for this site — allow them in the browser settings to get knocks."
+      );
+      return;
+    }
+    navigator.serviceWorker.ready
+      .then(function (reg) {
+        return reg.pushManager.getSubscription();
+      })
+      .then(function (sub) {
+        if (sub && Notification.permission === "granted") {
+          els.knockEnableBtn.textContent = "Knocks are on for this phone";
+          setKnockState(
+            "You're set — knocks will ring this phone even with the app closed."
+          );
+        }
+      })
+      .catch(function () {
+        /* leave the defaults */
+      });
+  }
+
+  function enableKnocks() {
+    var name = els.nameInput.value.trim();
+    if (!name) {
+      showError("Type your name first — knocks need to know who this phone belongs to.");
+      els.nameInput.focus();
+      return;
+    }
+    if (!pushSupported()) {
+      showError("This browser can't take knocks — try Chrome on this phone.");
+      return;
+    }
+    if (!config.subscribeEndpoint || !config.vapidPublicKey) {
+      showError("The doorbell isn't set up yet.");
+      return;
+    }
+    showError("");
+    els.knockEnableBtn.disabled = true;
+    var wantedKey = urlBase64ToUint8Array(config.vapidPublicKey);
+
+    Notification.requestPermission()
+      .then(function (permission) {
+        if (permission !== "granted") {
+          throw new Error(
+            "Notifications weren't allowed — no knocks can reach this phone until they are."
+          );
+        }
+        return navigator.serviceWorker.ready;
+      })
+      .then(function (reg) {
+        return reg.pushManager.getSubscription().then(function (existing) {
+          if (!existing) return null;
+          var current =
+            existing.options && existing.options.applicationServerKey
+              ? new Uint8Array(existing.options.applicationServerKey)
+              : null;
+          var same =
+            current &&
+            current.length === wantedKey.length &&
+            current.every(function (b, i) {
+              return b === wantedKey[i];
+            });
+          if (same) return existing;
+          // Subscribed under a different key — start over.
+          return existing.unsubscribe().then(function () {
+            return null;
+          });
+        }).then(function (sub) {
+          if (sub) return sub;
+          return reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: wantedKey,
+          });
+        });
+      })
+      .then(function (sub) {
+        var headers = { "Content-Type": "application/json" };
+        if (config.gate) headers["x-family-gate"] = config.gate;
+        return fetch(config.subscribeEndpoint, {
+          method: "POST",
+          headers: headers,
+          body: JSON.stringify({ name: name, subscription: sub.toJSON() }),
+        }).then(function (res) {
+          return res
+            .json()
+            .catch(function () {
+              return {};
+            })
+            .then(function (data) {
+              if (!res.ok) {
+                throw new Error(
+                  data.error || "The doorbell service said no (" + res.status + ")."
+                );
+              }
+            });
+        });
+      })
+      .then(function () {
+        try {
+          localStorage.setItem("family-room-name", name);
+        } catch (e) { /* ignore */ }
+        els.knockEnableBtn.disabled = false;
+        els.knockEnableBtn.textContent = "Knocks are on for this phone";
+        setKnockState(
+          "You're set — knocks will ring this phone even with the app closed."
+        );
+        setStatus("Knocks are on for this phone.");
+      })
+      .catch(function (err) {
+        els.knockEnableBtn.disabled = false;
+        showError("Couldn't turn knocks on: " + err.message);
+      });
+  }
+
+  // Fire a knock as `name`. Auto-knocks (from joining) are throttled so
+  // re-joins within ~10 minutes don't ring everyone again; a manual
+  // knock always goes but also restarts the throttle window, so joining
+  // right after a manual knock doesn't double-ring.
+  function sendKnock(auto) {
+    var name = els.nameInput.value.trim();
+    if (!name || !config.knockEndpoint) return Promise.resolve(false);
+    try {
+      var last = parseInt(localStorage.getItem(lastKnockKey) || "0", 10);
+      if (auto && Date.now() - last < KNOCK_THROTTLE_MS) {
+        return Promise.resolve(false);
+      }
+      localStorage.setItem(lastKnockKey, String(Date.now()));
+    } catch (e) {
+      /* private mode etc. — knock anyway */
+    }
+    var headers = { "Content-Type": "application/json" };
+    if (config.gate) headers["x-family-gate"] = config.gate;
+    return fetch(config.knockEndpoint, {
+      method: "POST",
+      headers: headers,
+      body: JSON.stringify({ from: name }),
+      keepalive: true,
+    })
+      .then(function (res) {
+        return res.ok;
+      })
+      .catch(function () {
+        return false;
+      });
+  }
+
+  function manualKnock() {
+    var name = els.nameInput.value.trim();
+    if (!name) {
+      showError("Type your name first, then knock.");
+      els.nameInput.focus();
+      return;
+    }
+    showError("");
+    els.knockBtn.disabled = true;
+    setStatus("Knocking — ringing the family's phones…");
+    sendKnock(false).then(function (ok) {
+      els.knockBtn.disabled = false;
+      if (ok) {
+        setStatus("Knock sent — their phones should be ringing now.");
+      } else {
+        showError("The knock didn't go through — check your connection and try again.");
+      }
+    });
+  }
+
+  els.knockEnableBtn.addEventListener("click", enableKnocks);
+  els.knockBtn.addEventListener("click", manualKnock);
+  refreshKnockUI();
 
   els.joinBtn.addEventListener("click", join);
   els.nameInput.addEventListener("keydown", function (ev) {

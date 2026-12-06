@@ -104,6 +104,25 @@
   }
   .big-btn:active { background: var(--accent-dark); }
   .big-btn:disabled { opacity: 0.55; cursor: default; }
+  .secondary-btn {
+    background: var(--panel-2);
+    border: 1px solid #33333f;
+  }
+  .secondary-btn:active { background: #26262f; }
+  /* ---------- Doorbell ---------- */
+  #doorbell {
+    width: 100%;
+    max-width: 420px;
+    margin: 2px auto 0;
+    text-align: center;
+  }
+  #doorbell .big-btn { margin-top: 6px; }
+  #knock-state {
+    color: var(--muted);
+    font-size: 0.85rem;
+    margin: 8px 0 0;
+    min-height: 1.2em;
+  }
   /* ---------- Status / errors ---------- */
   #status {
     text-align: center;
@@ -229,11 +248,17 @@
     <div id="error" role="alert"></div>
     <div id="status">Not connected.</div>
 
+    <section id="doorbell">
+      <button id="knock-enable-btn" class="big-btn secondary-btn" type="button">Enable knocks on this phone</button>
+      <p id="knock-state">Knocks ring this phone when family is in the room — even with the app closed.</p>
+    </section>
+
     <section id="join-card">
       <label for="name-input">Your name</label>
       <input id="name-input" type="text" autocomplete="name" maxlength="40"
              placeholder="e.g. Alex">
       <button id="join-btn" class="big-btn">Join the Family Room</button>
+      <button id="knock-btn" class="big-btn secondary-btn" type="button">Knock for family</button>
     </section>
 
     <section id="call-area">
