@@ -20,6 +20,7 @@
     controls: document.getElementById("controls"),
     micBtn: document.getElementById("mic-btn"),
     camBtn: document.getElementById("cam-btn"),
+    pipBtn: document.getElementById("pip-btn"),
     leaveBtn: document.getElementById("leave-btn"),
     soundBtn: document.getElementById("sound-btn"),
     status: document.getElementById("status"),
@@ -109,6 +110,7 @@
       var el = track.attach();
       el.autoplay = true;
       el.playsInline = true;
+      el.disablePictureInPicture = false; // PiP must stay allowed
       if (participant.isLocal) el.muted = true;
       // Replace any previous video element in this tile.
       var old = entry.tile.querySelector("video");
@@ -278,7 +280,78 @@
       });
   }
 
+  // ------------------------------------------------------------------
+  // Picture-in-Picture: pop the family's video out into a small
+  // floating window so it stays on screen when the app is left
+  // mid-call (switching apps, going home, a notification, …).
+  // ------------------------------------------------------------------
+  function pipSupported() {
+    return (
+      "pictureInPictureEnabled" in document &&
+      document.pictureInPictureEnabled
+    );
+  }
+
+  function isPlaying(el) {
+    return !!el && !el.paused && !el.ended && el.readyState >= 2;
+  }
+
+  // Prefer the first REMOTE participant's playing video (that's who
+  // you want to keep seeing); fall back to any playing video element.
+  function findPipVideo() {
+    var fallback = null;
+    var localIdentity =
+      room && room.localParticipant ? room.localParticipant.identity : null;
+    for (var identity in tiles) {
+      var el = tiles[identity].videoEl;
+      if (!isPlaying(el)) continue;
+      if (identity !== localIdentity) return el;
+      if (!fallback) fallback = el;
+    }
+    return fallback;
+  }
+
+  function popOutVideo() {
+    if (!pipSupported()) {
+      setStatus("Pop-out video isn't available in this browser.");
+      return;
+    }
+    // Tapping again while popped out puts the video back.
+    if (document.pictureInPictureElement) {
+      document.exitPictureInPicture().catch(function () { /* ignore */ });
+      return;
+    }
+    var el = findPipVideo();
+    if (!el || typeof el.requestPictureInPicture !== "function") {
+      setStatus("No video to pop out yet — wait until family is on screen.");
+      return;
+    }
+    el.requestPictureInPicture().catch(function () {
+      setStatus("Couldn't pop the video out — try again in a moment.");
+    });
+  }
+
+  function exitPip() {
+    if (document.pictureInPictureElement) {
+      document.exitPictureInPicture().catch(function () { /* ignore */ });
+    }
+  }
+
+  // Best-effort auto-pop: when the app is hidden mid-call, try to float
+  // the remote video so the call stays visible. Browsers gate this
+  // differently (Chrome on Android may want a user gesture first), so
+  // failures are ignored silently — the Pop out button always works.
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState !== "hidden") return;
+    if (!room || !pipSupported() || document.pictureInPictureElement) return;
+    var el = findPipVideo();
+    if (el && typeof el.requestPictureInPicture === "function") {
+      el.requestPictureInPicture().catch(function () { /* ignore */ });
+    }
+  });
+
   function leaveUI() {
+    exitPip();
     tiles = {};
     els.grid.innerHTML = "";
     els.callArea.style.display = "none";
@@ -539,6 +612,7 @@
   els.soundBtn.addEventListener("click", function () {
     if (room) room.startAudio();
   });
+  els.pipBtn.addEventListener("click", popOutVideo);
   window.addEventListener("beforeunload", function () {
     if (room) room.disconnect();
   });
