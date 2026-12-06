@@ -50,6 +50,7 @@
   }
   main {
     flex: 1;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     padding: 10px 14px calc(14px + env(safe-area-inset-bottom));
@@ -122,15 +123,21 @@
     text-align: center;
   }
   /* ---------- Video grid ---------- */
-  #call-area { display: none; flex: 1; flex-direction: column; }
+  #call-area { display: none; flex: 1; min-height: 0; flex-direction: column; }
   #grid {
     flex: 1;
     display: grid;
     gap: 10px;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+    grid-template-columns: 1fr;
     grid-auto-rows: 1fr;
     align-content: stretch;
     min-height: 0;
+  }
+  /* Two or more people: side by side whenever the screen is wide/landscape,
+     stacked halves in portrait — everybody stays on screen, no scrolling. */
+  @media (orientation: landscape) {
+    #grid:has(> :nth-child(2)) { grid-template-columns: repeat(2, 1fr); }
+    #grid:has(> :nth-child(3)) { grid-template-columns: repeat(3, 1fr); }
   }
   .tile {
     position: relative;
